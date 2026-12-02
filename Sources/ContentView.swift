@@ -730,6 +730,7 @@ struct TabItemView: View {
     @State private var isHoveringClose = false
     /// A dragged pane tab is hovering this row and would move into this tab on drop.
     @State private var isSurfaceDropTarget = false
+    @ObservedObject private var agentStore = AgentStatusStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var isActive: Bool {
@@ -829,6 +830,15 @@ struct TabItemView: View {
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shortcutHint)
+            }
+
+            let agents = agentStore.statuses(for: tab.allSurfaces)
+            if !agents.isEmpty {
+                SidebarAgentStatusList(
+                    agents: agents,
+                    surfaceTitles: tab.surfaceTitles,
+                    isActive: isActive
+                )
             }
 
             if let subtitle = latestNotificationText {
@@ -1063,6 +1073,9 @@ struct TabItemView: View {
         if tab.isPinned { parts.append("pinned") }
         let unread = notificationStore.unreadCount(forTabId: tab.id)
         if unread > 0 { parts.append(unread == 1 ? "1 unread notification" : "\(unread) unread notifications") }
+        for agent in agentStore.statuses(for: tab.allSurfaces) {
+            parts.append("\(agent.status.agentName) \(agent.status.activity.label)")
+        }
         return parts.joined(separator: ", ")
     }
 
@@ -1395,6 +1408,57 @@ private struct SidebarTabDropDelegate: DropDelegate {
     private func cancelSpringLoad() {
         Self.springLoad?.cancel()
         Self.springLoad = nil
+    }
+}
+
+/// One line per agent terminal in the tab: state icon, which terminal, and what it waits on.
+private struct SidebarAgentStatusList: View {
+    let agents: [(surfaceId: UUID, status: AgentStatus)]
+    let surfaceTitles: [UUID: String]
+    let isActive: Bool
+
+    private static let maxRows = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(agents.prefix(Self.maxRows), id: \.surfaceId) { agent in
+                HStack(spacing: 4) {
+                    Image(systemName: agent.status.activity.symbolName)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(isActive ? .white : agent.status.activity.color)
+                    Text(text(for: agent))
+                        .font(.system(size: 11))
+                        .foregroundColor(isActive ? .white.opacity(0.85) : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .help(text(for: agent))
+            }
+            if agents.count > Self.maxRows {
+                Text("+\(agents.count - Self.maxRows) more")
+                    .font(.system(size: 11))
+                    .foregroundColor(isActive ? .white.opacity(0.65) : .secondary)
+            }
+        }
+    }
+
+    private func text(for agent: (surfaceId: UUID, status: AgentStatus)) -> String {
+        let status = agent.status
+        let state: String
+        if status.activity == .needsInput, let detail = status.detail, !detail.isEmpty {
+            state = detail
+        } else {
+            state = status.activity.label
+        }
+        // With several agents in one tab, name the terminal so they can be told apart.
+        let name: String
+        if agents.count > 1 {
+            let title = surfaceTitles[agent.surfaceId]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            name = title.isEmpty ? status.agentName : title
+        } else {
+            name = status.agentName
+        }
+        return "\(name) · \(state)"
     }
 }
 

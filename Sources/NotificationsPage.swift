@@ -143,6 +143,13 @@ struct NotificationRow: View {
                                 .help(notification.createdAt.formatted(date: .complete, time: .standard))
                         }
 
+                        if !notification.subtitle.isEmpty {
+                            Text(notification.subtitle)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.primary.opacity(0.8))
+                                .lineLimit(1)
+                        }
+
                         if !notification.body.isEmpty {
                             Text(notification.body)
                                 .font(.subheadline)
@@ -211,6 +218,7 @@ struct NotificationRow: View {
         var parts: [String] = []
         if !notification.isRead { parts.append("Unread") }
         parts.append(notification.title)
+        if !notification.subtitle.isEmpty { parts.append(notification.subtitle) }
         if !notification.body.isEmpty { parts.append(notification.body) }
         if let tabTitle { parts.append("from \(tabTitle)") }
         return parts.joined(separator: ", ")

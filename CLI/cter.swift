@@ -312,6 +312,27 @@ struct CTERCLI {
                 print(response)
             }
 
+        case "list-agents":
+            let response = try client.send(command: "list_agents")
+            if jsonOutput {
+                let rows = response == "No agents" ? [] : response.split(separator: "\n").map(String.init)
+                let payload: [[String: Any]] = rows.compactMap { line in
+                    let fields = line.split(separator: "|", maxSplits: 5, omittingEmptySubsequences: false).map(String.init)
+                    guard fields.count == 6 else { return nil }
+                    return [
+                        "tab_id": fields[0],
+                        "panel_id": fields[1],
+                        "agent": fields[2],
+                        "state": fields[3],
+                        "detail": fields[4],
+                        "title": fields[5],
+                    ]
+                }
+                print(jsonString(payload))
+            } else {
+                print(response)
+            }
+
         case "clear-notifications":
             let response = try client.send(command: "clear_notifications")
             print(response)
@@ -661,6 +682,7 @@ struct CTERCLI {
           send-key-panel --panel <id|index> <key>
           notify --title <text> [--subtitle <text>] [--body <text>] [--tab <id|index>] [--panel <id|index>]
           list-notifications
+          list-agents
           clear-notifications
           set-app-focus <active|inactive|clear>
           simulate-app-active

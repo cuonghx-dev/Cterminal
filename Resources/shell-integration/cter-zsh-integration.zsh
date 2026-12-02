@@ -321,7 +321,18 @@ claude() {
             return
             ;;
     esac
-    local settings='{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/bin/sh \"$CTER_SHELL_INTEGRATION_DIR/cter-claude-hook.sh\""}]}]}}'
+    # Each hook runs `cter-claude-hook.sh <event>`, which reports to cter what Claude is
+    # doing (running, needs input, done) and records the session for resume.
+    local h='{"type":"command","timeout":10,"command":"/bin/sh \"$CTER_SHELL_INTEGRATION_DIR/cter-claude-hook.sh\" '
+    local settings='{"hooks":{'\
+'"SessionStart":[{"hooks":['"$h"'session-start"}]}],'\
+'"UserPromptSubmit":[{"hooks":['"$h"'prompt-submit"}]}],'\
+'"PreToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":['"$h"'pre-tool-use"}]}],'\
+'"PostToolUse":[{"matcher":"","hooks":['"$h"'post-tool-use"}]},{"matcher":"PushNotification","hooks":['"$h"'push-notification"}]}],'\
+'"Notification":[{"hooks":['"$h"'notification"}]}],'\
+'"Stop":[{"hooks":['"$h"'stop"}]}],'\
+'"SessionEnd":[{"hooks":['"$h"'session-end"}]}]'\
+'}}'
     command claude --settings "$settings" "$@"
     local rc=$?
     # Claude ended while this shell lives on: the user closed the session, so don't resume
@@ -329,6 +340,8 @@ claude() {
     # Claude was suspended (Ctrl-Z), not ended.
     if (( rc != 148 )); then
         command rm -f -- "$CTER_CLAUDE_SESSION_DIR/$CTER_PANEL_ID.json"
+        # A crash or kill skips Claude's SessionEnd hook; clear the agent state anyway.
+        /bin/sh "$CTER_SHELL_INTEGRATION_DIR/cter-claude-hook.sh" session-end </dev/null
     fi
     return $rc
 }

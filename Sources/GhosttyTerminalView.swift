@@ -506,6 +506,8 @@ class GhosttyApp {
                 let body = actionBody
                 let surfaceId = tabManager.focusedSurfaceId(for: tabId)
                 DispatchQueue.main.async {
+                    // Claude's hooks already report this terminal; its OSC alert would duplicate them.
+                    if let surfaceId, AgentStatusStore.shared.status(forSurface: surfaceId) != nil { return }
                     tabManager.moveTabToTop(tabId)
                     TerminalNotificationStore.shared.addNotification(
                         tabId: tabId,
@@ -715,6 +717,8 @@ class GhosttyApp {
             let command = actionTitle.isEmpty ? tabTitle : actionTitle
             let body = actionBody
             DispatchQueue.main.async {
+                // Claude's hooks already report this terminal; its OSC alert would duplicate them.
+                if let surfaceId, AgentStatusStore.shared.status(forSurface: surfaceId) != nil { return }
                 AppDelegate.shared?.tabManager?.moveTabToTop(tabId)
                 TerminalNotificationStore.shared.addNotification(
                     tabId: tabId,
@@ -1231,6 +1235,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         searchNeedleCancellable = nil
         // A terminal the user closed must not bring its Claude session back on next launch.
         ClaudeSessionStore.shared.removeSession(forSurface: id)
+        AgentStatusStore.shared.clear(surfaceId: id)
         // Drop the handlers that retain this surface (and its tab) so ARC can reclaim them.
         hostedView.setFocusHandler(nil)
         hostedView.setTriggerFlashHandler(nil)

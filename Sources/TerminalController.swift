@@ -202,6 +202,12 @@ class TerminalController {
         case "list_notifications":
             return listNotifications()
 
+        case "claude_hook":
+            return claudeHook(args)
+
+        case "list_agents":
+            return listAgents()
+
         case "clear_notifications":
             return clearNotifications()
 
@@ -300,6 +306,8 @@ class TerminalController {
           notify <title>|<subtitle>|<body>   - Create a notification for the focused surface
           notify_surface <id|idx> <title>|<subtitle>|<body> - Create a notification for a surface
           notify_target <tabId> <panelId> <title>|<subtitle>|<body> - Notify a specific panel
+          claude_hook <event> <panelId> <tabId|-> [base64-json] - Report a Claude Code hook event
+          list_agents             - List agent terminals: tab|panel|agent|state|detail|title
           list_notifications      - List all notifications
           clear_notifications     - Clear all notifications
           set_app_focus <active|inactive|clear> - Override app focus state
@@ -343,6 +351,8 @@ class TerminalController {
                 "notify",
                 "notify_surface",
                 "notify_target",
+                "claude_hook",
+                "list_agents",
                 "list_notifications",
                 "clear_notifications",
                 "set_status",
@@ -584,6 +594,45 @@ class TerminalController {
         return result
     }
 
+    /// Hook events from `cter-claude-hook.sh`. The payload is the hook's JSON input,
+    /// base64-encoded so it fits on one socket line.
+    private func claudeHook(_ args: String) -> String {
+        guard let tabManager = tabManager else { return "ERROR: TabManager not available" }
+        let parts = args.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            .map(String.init)
+        guard parts.count >= 3, let surfaceId = UUID(uuidString: parts[1]) else {
+            return "ERROR: Usage: claude_hook <event> <panelId> <tabId|-> [base64-json]"
+        }
+        let event = parts[0]
+        let tabHint = UUID(uuidString: parts[2])
+        var payload: [String: Any] = [:]
+        if parts.count > 3, !parts[3].isEmpty {
+            guard let data = Data(base64Encoded: parts[3]),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return "ERROR: Invalid payload"
+            }
+            payload = object
+        }
+
+        var result = "OK"
+        DispatchQueue.main.sync {
+            // The terminal may have been dragged to another tab since the shell started,
+            // so find its current tab instead of trusting CTER_TAB_ID.
+            let tab = tabManager.tabs.first(where: { $0.surface(for: surfaceId) != nil })
+                ?? tabHint.flatMap { id in tabManager.tabs.first(where: { $0.id == id }) }
+            guard let tab, tab.surface(for: surfaceId) != nil else {
+                if event == "session-end" {
+                    AgentStatusStore.shared.clear(surfaceId: surfaceId)
+                }
+                result = "ERROR: Panel not found"
+                return
+            }
+            ClaudeHookHandler.handle(event: event, surfaceId: surfaceId, tabId: tab.id, payload: payload)
+        }
+        return result
+    }
+
     private func appendStatusTextIfPresent(body: String, tab: Tab) -> String {
         let statusText = statusTextForNotification(tab: tab)
         guard !statusText.isEmpty else { return body }
@@ -620,6 +669,38 @@ class TerminalController {
             result = lines.joined(separator: "\n")
         }
         return result.isEmpty ? "No notifications" : result
+    }
+
+    /// One line per terminal with an agent, most urgent first:
+    /// `<tabId>|<panelId>|<agent>|<idle|running|needs_input|done>|<detail>|<terminal title>`.
+    private func listAgents() -> String {
+        guard let tabManager = tabManager else { return "ERROR: TabManager not available" }
+        var lines: [String] = []
+        DispatchQueue.main.sync {
+            let store = AgentStatusStore.shared
+            var rows: [(urgency: Int, line: String)] = []
+            for tab in tabManager.tabs {
+                for agent in store.statuses(for: tab.allSurfaces) {
+                    let status = agent.status
+                    let state = status.activity == .needsInput ? "needs_input" : status.activity.rawValue
+                    let title = tab.surfaceTitles[agent.surfaceId] ?? tab.title
+                    let fields = [
+                        tab.id.uuidString,
+                        agent.surfaceId.uuidString,
+                        status.agentName,
+                        state,
+                        status.detail ?? "",
+                        title,
+                    ].map { $0.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "\n", with: " ") }
+                    rows.append((status.activity.urgency, fields.joined(separator: "|")))
+                }
+            }
+            // Stable sort keeps tab order within the same urgency.
+            lines = rows.enumerated()
+                .sorted { ($0.element.urgency, $0.offset) < ($1.element.urgency, $1.offset) }
+                .map(\.element.line)
+        }
+        return lines.isEmpty ? "No agents" : lines.joined(separator: "\n")
     }
 
     private func clearNotifications() -> String {

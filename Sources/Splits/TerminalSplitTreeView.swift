@@ -443,6 +443,7 @@ private struct PaneTabBar: View {
     let notificationStore: TerminalNotificationStore
 
     @ObservedObject private var dragState = SurfaceDragState.shared
+    @ObservedObject private var agentStore = AgentStatusStore.shared
     /// Where a hovering pane-tab drag would be inserted; drives the insertion marker.
     @State private var insertionIndex: Int?
     @State private var tabFrames = PaneTabFrames()
@@ -510,6 +511,7 @@ private struct PaneTabBar: View {
             isSelected: surface.id == pane.selectedSurfaceId,
             isPaneFocused: isPaneFocused,
             hasUnread: notificationStore.hasUnreadNotification(forTabId: tab.id, surfaceId: surface.id),
+            agentStatus: agentStore.status(forSurface: surface.id),
             selectedBackground: background,
             onSelect: { tab.selectSurface(surface.id) },
             onClose: { closeSurface(surface.id) },
@@ -601,6 +603,7 @@ private struct PaneTabItem: View {
     let isSelected: Bool
     let isPaneFocused: Bool
     let hasUnread: Bool
+    let agentStatus: AgentStatus?
     let selectedBackground: Color
     let onSelect: () -> Void
     let onClose: () -> Void
@@ -613,9 +616,16 @@ private struct PaneTabItem: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "terminal")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.secondary)
+            if let agentStatus {
+                Image(systemName: agentStatus.activity.symbolName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(agentStatus.activity.color)
+                    .help(agentHelp(agentStatus))
+            } else {
+                Image(systemName: "terminal")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.secondary)
+            }
             Text(title)
                 .font(.system(size: 11.5))
                 .lineLimit(1)
@@ -684,10 +694,27 @@ private struct PaneTabItem: View {
             Button("Close Terminal", action: onClose)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(hasUnread ? "\(title), unread" : title)
+        .accessibilityLabel(accessibilityTitle)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { onSelect() }
         .accessibilityAction(named: "Close Terminal") { onClose() }
+    }
+}
+
+private extension PaneTabItem {
+    func agentHelp(_ status: AgentStatus) -> String {
+        var text = "\(status.agentName): \(status.activity.label)"
+        if let detail = status.detail, !detail.isEmpty, detail != status.activity.label {
+            text += " (\(detail))"
+        }
+        return text
+    }
+
+    var accessibilityTitle: String {
+        var parts = [title]
+        if let agentStatus { parts.append(agentHelp(agentStatus)) }
+        if hasUnread { parts.append("unread") }
+        return parts.joined(separator: ", ")
     }
 }
 
