@@ -369,18 +369,41 @@ private struct PaneDropOverlay: View {
     }
 }
 
-/// Drop target for one pane tab: the left half inserts before it, the right half after it.
+/// Frames of a tab bar's items in the strip's coordinate space. A reference type so the drop
+/// delegate always reads current frames, not the ones captured when it was created.
+private final class PaneTabFrames {
+    var frames: [UUID: CGRect] = [:]
+}
+
+private struct PaneTabFramesKey: PreferenceKey {
+    static var defaultValue: [UUID: CGRect] = [:]
+
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// Drop target for a whole pane tab bar: a drop lands before the first tab whose midpoint is
+/// right of the cursor, or at the end. One target for the strip (instead of one per tab) keeps
+/// the index in sync with the live tab order and avoids enter/exit races between neighbors.
 private struct PaneTabDropDelegate: DropDelegate {
     let tabId: UUID
-    let paneId: UUID
-    let index: Int
-    let width: CGFloat
+    let pane: TerminalPane
+    let frames: PaneTabFrames
     @Binding var insertionIndex: Int?
 
     private var dragState: SurfaceDragState { .shared }
 
     private func target(_ info: DropInfo) -> Int {
-        info.location.x > width / 2 ? index + 1 : index
+        let x = info.location.x
+        for (index, surface) in pane.surfaces.enumerated() {
+            if let frame = frames.frames[surface.id], x < frame.midX { return index }
+        }
+        return pane.surfaces.count
+    }
+
+    private func destination(_ info: DropInfo) -> SurfaceDropDestination {
+        .pane(tabId: tabId, paneId: pane.id, index: target(info))
     }
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -389,7 +412,7 @@ private struct PaneTabDropDelegate: DropDelegate {
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         let target = target(info)
-        let allowed = dragState.allows(.pane(tabId: tabId, paneId: paneId, index: target))
+        let allowed = dragState.allows(.pane(tabId: tabId, paneId: pane.id, index: target))
         let newValue = allowed ? target : nil
         if insertionIndex != newValue { insertionIndex = newValue }
         return DropProposal(operation: allowed ? .move : .forbidden)
@@ -400,7 +423,7 @@ private struct PaneTabDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        let destination = SurfaceDropDestination.pane(tabId: tabId, paneId: paneId, index: target(info))
+        let destination = destination(info)
         insertionIndex = nil
         guard dragState.allows(destination) else {
             dragState.end()
@@ -422,9 +445,10 @@ private struct PaneTabBar: View {
     @ObservedObject private var dragState = SurfaceDragState.shared
     /// Where a hovering pane-tab drag would be inserted; drives the insertion marker.
     @State private var insertionIndex: Int?
-    @State private var itemWidths: [UUID: CGFloat] = [:]
+    @State private var tabFrames = PaneTabFrames()
 
     static let height: CGFloat = 28
+    private static let stripSpace = "PaneTabStrip"
 
     var body: some View {
         let background = Color(nsColor: GhosttyApp.shared.defaultBackgroundColor)
@@ -435,9 +459,21 @@ private struct PaneTabBar: View {
                         ForEach(Array(pane.surfaces.enumerated()), id: \.element.id) { index, surface in
                             tabItem(surface: surface, index: index, background: background)
                         }
-                        trailingDropArea
+                        trailingArea
                     }
                     .frame(minWidth: proxy.size.width, maxHeight: .infinity, alignment: .leading)
+                    .coordinateSpace(name: Self.stripSpace)
+                    .onPreferenceChange(PaneTabFramesKey.self) { tabFrames.frames = $0 }
+                    .contentShape(Rectangle())
+                    .onDrop(
+                        of: [.cterPaneSurface],
+                        delegate: PaneTabDropDelegate(
+                            tabId: tab.id,
+                            pane: pane,
+                            frames: tabFrames,
+                            insertionIndex: $insertionIndex
+                        )
+                    )
                 }
             }
 
@@ -485,9 +521,10 @@ private struct PaneTabBar: View {
         )
         .opacity(dragState.surfaceId == surface.id ? 0.45 : 1)
         .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { itemWidths[surface.id] = proxy.size.width }
-                .onChange(of: proxy.size.width) { itemWidths[surface.id] = $0 }
+            Color.clear.preference(
+                key: PaneTabFramesKey.self,
+                value: [surface.id: proxy.frame(in: .named(Self.stripSpace))]
+            )
         })
         .overlay(alignment: .leading) {
             if insertionIndex == index { InsertionMarker() }
@@ -499,34 +536,14 @@ private struct PaneTabBar: View {
             SurfaceDragState.shared.begin(surface.id)
             return NSItemProvider.cterDragItem(surface.id, type: .cterPaneSurface)
         }
-        .onDrop(
-            of: [.cterPaneSurface],
-            delegate: PaneTabDropDelegate(
-                tabId: tab.id,
-                paneId: pane.id,
-                index: index,
-                width: itemWidths[surface.id] ?? 0,
-                insertionIndex: $insertionIndex
-            )
-        )
     }
 
-    /// Empty bar space after the last tab: drops append, double-click opens a terminal.
-    private var trailingDropArea: some View {
+    /// Empty bar space after the last tab: drops there append, double-click opens a terminal.
+    private var trailingArea: some View {
         Color.clear
             .frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { newSurface() }
-            .onDrop(
-                of: [.cterPaneSurface],
-                delegate: PaneTabDropDelegate(
-                    tabId: tab.id,
-                    paneId: pane.id,
-                    index: pane.surfaces.count,
-                    width: .infinity,
-                    insertionIndex: $insertionIndex
-                )
-            )
     }
 
     /// Other sidebar tabs a pane tab can be sent to from its context menu.
