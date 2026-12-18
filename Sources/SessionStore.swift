@@ -19,6 +19,8 @@ struct SessionSnapshot: Codable, Equatable {
         /// Index of the focused surface in split order, then pane-tab order.
         var focusedSurfaceIndex: Int?
         var layout: NodeSnapshot
+        /// True for tabs hidden in the sidebar's Archived section. Omitted for visible tabs.
+        var isArchived: Bool?
     }
 
     indirect enum NodeSnapshot: Codable, Equatable {
@@ -172,7 +174,13 @@ extension Tab {
 
 extension TabManager {
     func sessionSnapshot() -> SessionSnapshot {
-        let captured = tabs.compactMap { tab in tab.sessionSnapshot().map { (tab.id, $0) } }
+        let visible = tabs.compactMap { tab in tab.sessionSnapshot().map { (tab.id, $0) } }
+        let archived = archivedTabs.compactMap { tab -> (UUID, SessionSnapshot.TabSnapshot)? in
+            guard var snapshot = tab.sessionSnapshot() else { return nil }
+            snapshot.isArchived = true
+            return (tab.id, snapshot)
+        }
+        let captured = visible + archived
         return SessionSnapshot(
             selectedTabIndex: captured.firstIndex(where: { $0.0 == selectedTabId }),
             tabs: captured.map(\.1)

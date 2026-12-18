@@ -172,6 +172,15 @@ class TerminalController {
         case "close_tab":
             return closeTab(args)
 
+        case "archive_tab":
+            return archiveTab(args)
+
+        case "unarchive_tab":
+            return unarchiveTab(args)
+
+        case "list_archived_tabs":
+            return listArchivedTabs()
+
         case "select_tab":
             return selectTab(args)
 
@@ -297,7 +306,10 @@ class TerminalController {
           list_surfaces [tab]     - List surfaces for tab (current tab if omitted)
           focus_surface <id|idx>  - Focus surface by ID or index (current tab)
           close_tab <id>          - Close tab by ID
-          select_tab <id|index>   - Select tab by ID or index (0-based)
+          select_tab <id|index>   - Select tab by ID or index (0-based); unarchives an archived tab
+          archive_tab [id|index]  - Hide a tab in the Archived section (default: current tab)
+          unarchive_tab <id>      - Restore and select an archived tab
+          list_archived_tabs      - List archived tabs with IDs
           current_tab             - Get current tab ID
           send <text>             - Send text to current tab
           send_key <key>          - Send special key (ctrl-c, ctrl-d, enter, tab, escape)
@@ -619,8 +631,8 @@ class TerminalController {
         DispatchQueue.main.sync {
             // The terminal may have been dragged to another tab since the shell started,
             // so find its current tab instead of trusting CTER_TAB_ID.
-            let tab = tabManager.tabs.first(where: { $0.surface(for: surfaceId) != nil })
-                ?? tabHint.flatMap { id in tabManager.tabs.first(where: { $0.id == id }) }
+            let tab = (tabManager.tabs + tabManager.archivedTabs).first(where: { $0.surface(for: surfaceId) != nil })
+                ?? tabHint.flatMap { id in tabManager.tab(id: id) }
             guard let tab, tab.surface(for: surfaceId) != nil else {
                 if event == "session-end" {
                     AgentStatusStore.shared.clear(surfaceId: surfaceId)
@@ -813,7 +825,7 @@ class TerminalController {
         }
 
         if let uuid = UUID(uuidString: trimmed) {
-            return tabManager.tabs.first(where: { $0.id == uuid })
+            return tabManager.tab(id: uuid)
         }
 
         if let index = Int(trimmed), index >= 0, index < tabManager.tabs.count {
@@ -875,12 +887,52 @@ class TerminalController {
 
         var success = false
         DispatchQueue.main.sync {
-            if let tab = tabManager.tabs.first(where: { $0.id == uuid }) {
+            if let tab = tabManager.tab(id: uuid) {
                 tabManager.closeTab(tab)
                 success = true
             }
         }
         return success ? "OK" : "ERROR: Tab not found"
+    }
+
+    private func archiveTab(_ arg: String) -> String {
+        guard let tabManager = tabManager else { return "ERROR: TabManager not available" }
+
+        var success = false
+        DispatchQueue.main.sync {
+            guard let tab = resolveTab(from: arg, tabManager: tabManager),
+                  !tabManager.isArchived(tab.id) else { return }
+            tabManager.archiveTab(tab)
+            success = true
+        }
+        return success ? "OK" : "ERROR: Tab not found"
+    }
+
+    private func unarchiveTab(_ arg: String) -> String {
+        guard let tabManager = tabManager else { return "ERROR: TabManager not available" }
+        guard let uuid = UUID(uuidString: arg.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return "ERROR: Invalid tab ID"
+        }
+
+        var success = false
+        DispatchQueue.main.sync {
+            guard tabManager.isArchived(uuid) else { return }
+            tabManager.unarchiveTab(uuid)
+            success = true
+        }
+        return success ? "OK" : "ERROR: Archived tab not found"
+    }
+
+    private func listArchivedTabs() -> String {
+        guard let tabManager = tabManager else { return "ERROR: TabManager not available" }
+
+        var result = ""
+        DispatchQueue.main.sync {
+            result = tabManager.archivedTabs.enumerated().map { index, tab in
+                "\(index): \(tab.id.uuidString) \(tab.title)"
+            }.joined(separator: "\n")
+        }
+        return result.isEmpty ? "No archived tabs" : result
     }
 
     private func selectTab(_ arg: String) -> String {
@@ -890,7 +942,10 @@ class TerminalController {
         DispatchQueue.main.sync {
             // Try as UUID first
             if let uuid = UUID(uuidString: arg) {
-                if let tab = tabManager.tabs.first(where: { $0.id == uuid }) {
+                if tabManager.isArchived(uuid) {
+                    tabManager.unarchiveTab(uuid)
+                    success = true
+                } else if let tab = tabManager.tabs.first(where: { $0.id == uuid }) {
                     tabManager.selectTab(tab)
                     success = true
                 }

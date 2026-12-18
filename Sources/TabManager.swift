@@ -654,6 +654,10 @@ class Tab: Identifiable, ObservableObject {
 
 class TabManager: ObservableObject {
     @Published var tabs: [Tab] = []
+    /// Tabs hidden from the sidebar's main list, most recently archived first. Their
+    /// terminals keep running; unarchiving puts the tab back into `tabs`. `selectedTabId`
+    /// never points at an archived tab.
+    @Published private(set) var archivedTabs: [Tab] = []
     @Published var selectedTabId: UUID? {
         didSet {
             guard selectedTabId != oldValue else { return }
@@ -712,6 +716,16 @@ class TabManager: ObservableObject {
     var selectedTab: Tab? {
         guard let selectedTabId else { return nil }
         return tabs.first(where: { $0.id == selectedTabId })
+    }
+
+    /// A visible or archived tab. Use for events that target a tab by id (shell reports,
+    /// process exit, notifications), which must still reach archived tabs.
+    func tab(id tabId: UUID) -> Tab? {
+        tabs.first(where: { $0.id == tabId }) ?? archivedTabs.first(where: { $0.id == tabId })
+    }
+
+    func isArchived(_ tabId: UUID) -> Bool {
+        archivedTabs.contains(where: { $0.id == tabId })
     }
 
     var selectedSurface: TerminalSurface? {
@@ -872,7 +886,7 @@ class TabManager: ObservableObject {
     }
 
     func updateSurfaceDirectory(tabId: UUID, surfaceId: UUID, directory: String) {
-        guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        guard let tab = tab(id: tabId) else { return }
         let normalized = normalizeDirectory(directory)
         tab.updateSurfaceDirectory(surfaceId: surfaceId, directory: normalized)
     }
@@ -889,6 +903,13 @@ class TabManager: ObservableObject {
     }
 
     func closeTab(_ tab: Tab) {
+        if let archivedIndex = archivedTabs.firstIndex(where: { $0.id == tab.id }) {
+            AppDelegate.shared?.notificationStore?.clearNotifications(forTabId: tab.id)
+            tab.allSurfaces.forEach { $0.close() }
+            archivedTabs.remove(at: archivedIndex)
+            return
+        }
+
         guard tabs.count > 1 else { return }
 
         AppDelegate.shared?.notificationStore?.clearNotifications(forTabId: tab.id)
@@ -943,7 +964,7 @@ class TabManager: ObservableObject {
     }
 
     private func closeTabIfRunningProcess(_ tab: Tab) {
-        guard tabs.count > 1 else { return }
+        guard tabs.count > 1 || isArchived(tab.id) else { return }
         if tabNeedsConfirmClose(tab),
            !confirmClose(
                title: "Close tab?",
@@ -972,7 +993,7 @@ class TabManager: ObservableObject {
     }
 
     func closePanelWithConfirmation(tabId: UUID, surfaceId: UUID) {
-        guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        guard let tab = tab(id: tabId) else { return }
         closePanelWithConfirmation(tab: tab, surfaceId: surfaceId)
     }
 
@@ -1038,8 +1059,7 @@ class TabManager: ObservableObject {
 
     private func updateSurfaceTitle(tabId: UUID, surfaceId: UUID, title: String) {
         guard !title.isEmpty else { return }
-        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
-        let tab = tabs[index]
+        guard let tab = tab(id: tabId) else { return }
 
         // Store title per-surface
         tab.surfaceTitles[surfaceId] = title
@@ -1054,7 +1074,7 @@ class TabManager: ObservableObject {
     }
 
     func focusedSurfaceTitleDidChange(tabId: UUID) {
-        guard let tab = tabs.first(where: { $0.id == tabId }),
+        guard let tab = tab(id: tabId),
               let focusedSurfaceId = tab.focusedSurfaceId,
               let title = tab.surfaceTitles[focusedSurfaceId] else { return }
         tab.applyProcessTitle(title)
@@ -1089,6 +1109,9 @@ class TabManager: ObservableObject {
     }
 
     func focusTab(_ tabId: UUID, surfaceId: UUID? = nil, suppressFlash: Bool = false) {
+        if isArchived(tabId) {
+            unarchiveTab(tabId, select: false)
+        }
         guard tabs.contains(where: { $0.id == tabId }) else { return }
         selectedTabId = tabId
         NotificationCenter.default.post(
@@ -1116,7 +1139,7 @@ class TabManager: ObservableObject {
 
     func focusTabFromNotification(_ tabId: UUID, surfaceId: UUID? = nil) {
         let wasSelected = selectedTabId == tabId
-        let desiredSurfaceId = surfaceId ?? tabs.first(where: { $0.id == tabId })?.focusedSurfaceId
+        let desiredSurfaceId = surfaceId ?? tab(id: tabId)?.focusedSurfaceId
 #if DEBUG
         if let desiredSurfaceId {
             AppDelegate.shared?.armJumpUnreadFocusRecord(tabId: tabId, surfaceId: desiredSurfaceId)
@@ -1142,7 +1165,7 @@ class TabManager: ObservableObject {
     }
 
     func focusSurface(tabId: UUID, surfaceId: UUID) {
-        guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        guard let tab = tab(id: tabId) else { return }
         tab.focusSurface(surfaceId)
     }
 
@@ -1168,6 +1191,51 @@ class TabManager: ObservableObject {
     func selectLastTab() {
         guard let lastTab = tabs.last else { return }
         selectedTabId = lastTab.id
+    }
+
+    // MARK: - Archived tabs
+
+    /// Hides a tab from the main list without ending its terminals. Archiving the only
+    /// visible tab opens a new one first, so the window always shows a terminal.
+    func archiveTab(_ tab: Tab) {
+        guard tabs.contains(where: { $0.id == tab.id }) else { return }
+        if tabs.count == 1 {
+            addTab()
+        }
+        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        if selectedTabId == tab.id {
+            let neighbor = index > 0 ? tabs[index - 1] : tabs[index + 1]
+            selectedTabId = neighbor.id
+        }
+        tabs.remove(at: index)
+        archivedTabs.insert(tab, at: 0)
+    }
+
+    func archiveTab(id tabId: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        archiveTab(tab)
+    }
+
+    /// Puts an archived tab back at the end of its group (pinned or unpinned) and, by
+    /// default, selects it.
+    func unarchiveTab(_ tabId: UUID, select: Bool = true) {
+        guard let index = archivedTabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let tab = archivedTabs.remove(at: index)
+        let insertIndex = tab.isPinned ? (tabs.lastIndex(where: { $0.isPinned }).map { $0 + 1 } ?? 0) : tabs.count
+        tabs.insert(tab, at: min(insertIndex, tabs.count))
+        guard select else { return }
+        selectedTabId = tab.id
+        NotificationCenter.default.post(
+            name: .ghosttyDidFocusTab,
+            object: nil,
+            userInfo: [GhosttyNotificationKey.tabId: tab.id]
+        )
+    }
+
+    func closeArchivedTabs() {
+        for tab in archivedTabs {
+            closeTab(tab)
+        }
     }
 
     // MARK: - Recent Tab History Navigation
@@ -1254,18 +1322,22 @@ class TabManager: ObservableObject {
         // Hook records are keyed by the previous run's terminal ids; the snapshot holds them.
         ClaudeSessionStore.shared.removeAll()
         guard SessionStore.isRestoreEnabled, let snapshot = sessionStore.load() else { return false }
-        let restored = snapshot.tabs.map { Tab(restoring: $0) }
-        guard !restored.isEmpty else { return false }
-        tabs = restored
-        let selectedIndex = snapshot.selectedTabIndex.flatMap { restored.indices.contains($0) ? $0 : nil } ?? 0
-        let selected = restored[selectedIndex]
+        let restored = snapshot.tabs.map { (tab: Tab(restoring: $0), isArchived: $0.isArchived == true) }
+        archivedTabs = restored.filter { $0.isArchived }.map { $0.tab }
+        let visible = restored.filter { !$0.isArchived }.map { $0.tab }
+        guard !visible.isEmpty else { return false }
+        tabs = visible
+        let savedSelection = snapshot.selectedTabIndex
+            .flatMap { restored.indices.contains($0) ? restored[$0] : nil }
+            .flatMap { $0.isArchived ? nil : $0.tab }
+        let selected = savedSelection ?? visible[0]
         selectedTabId = selected.id
         NotificationCenter.default.post(
             name: .ghosttyDidFocusTab,
             object: nil,
             userInfo: [GhosttyNotificationKey.tabId: selected.id]
         )
-        NSLog("Session: restored %d tab(s)", restored.count)
+        NSLog("Session: restored %d tab(s), %d archived", visible.count, archivedTabs.count)
         return true
     }
 
@@ -1332,8 +1404,7 @@ class TabManager: ObservableObject {
     }
 
     func closeSurface(tabId: UUID, surfaceId: UUID) -> Bool {
-        guard let tabIndex = tabs.firstIndex(where: { $0.id == tabId }) else { return false }
-        let tab = tabs[tabIndex]
+        guard let tab = tab(id: tabId) else { return false }
         let surface = tab.surface(for: surfaceId)
         // `Tab.closeSurface` only removes the surface from the layout (moves reuse it via
         // `detachSurface`); a real close must also end the terminal's processes.
@@ -1342,7 +1413,7 @@ class TabManager: ObservableObject {
         AppDelegate.shared?.notificationStore?.clearNotifications(forTabId: tabId, surfaceId: surfaceId)
 
         if tab.splitTree.isEmpty {
-            if tabs.count > 1 {
+            if tabs.count > 1 || isArchived(tab.id) {
                 closeTab(tab)
             } else {
                 let newSurface = TerminalSurface(

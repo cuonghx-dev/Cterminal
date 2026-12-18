@@ -56,6 +56,15 @@ def wait_for_snapshot(predicate) -> dict:
     raise AssertionError(f"snapshot at {snapshot_path()} never matched; last={last}")
 
 
+def visible_tabs(snapshot: dict) -> list:
+    # Archived tabs are saved after the visible ones, marked `isArchived`.
+    return [t for t in snapshot.get("tabs", []) if not t.get("isArchived")]
+
+
+def archived_tabs(snapshot: dict) -> list:
+    return [t for t in snapshot.get("tabs", []) if t.get("isArchived")]
+
+
 def count_panes(node: dict) -> int:
     # Synthesized Codable for `NodeSnapshot` encodes `.split(x)` as {"split": {"_0": x}}.
     if "split" in node:
@@ -68,7 +77,7 @@ def test_snapshot_tracks_tabs(client: cter) -> None:
     before = len(client.list_tabs())
     tab_id = client.new_tab()
     try:
-        snapshot = wait_for_snapshot(lambda s: len(s.get("tabs", [])) == before + 1)
+        snapshot = wait_for_snapshot(lambda s: len(visible_tabs(s)) == before + 1)
         if snapshot.get("version") != 1:
             raise AssertionError(f"unexpected snapshot version {snapshot.get('version')}")
         selected = snapshot.get("selectedTabIndex")
@@ -78,7 +87,7 @@ def test_snapshot_tracks_tabs(client: cter) -> None:
             raise AssertionError(f"selectedTabIndex={selected}, expected {expected}")
     finally:
         client.close_tab(tab_id)
-    wait_for_snapshot(lambda s: len(s.get("tabs", [])) == before)
+    wait_for_snapshot(lambda s: len(visible_tabs(s)) == before)
 
 
 def test_snapshot_tracks_splits(client: cter) -> None:
@@ -89,7 +98,7 @@ def test_snapshot_tracks_splits(client: cter) -> None:
         index = next(index for index, tid, _, _ in tabs if tid == tab_id)
 
         def has_split(s: dict) -> bool:
-            snapshot_tabs = s.get("tabs", [])
+            snapshot_tabs = visible_tabs(s)
             return index < len(snapshot_tabs) and count_panes(snapshot_tabs[index]["layout"]) == 2
 
         wait_for_snapshot(has_split)
@@ -97,8 +106,24 @@ def test_snapshot_tracks_splits(client: cter) -> None:
         client.close_tab(tab_id)
 
 
+def test_snapshot_tracks_archived_tabs(client: cter) -> None:
+    visible_before = len(client.list_tabs())
+    archived_before = len(client.list_archived_tabs())
+    tab_id = client.new_tab()
+    try:
+        client.archive_tab(tab_id)
+        wait_for_snapshot(
+            lambda s: len(visible_tabs(s)) == visible_before
+            and len(archived_tabs(s)) == archived_before + 1
+            and s.get("tabs", [])[:visible_before] == visible_tabs(s)
+        )
+    finally:
+        client.close_tab(tab_id)
+    wait_for_snapshot(lambda s: len(archived_tabs(s)) == archived_before)
+
+
 def run_tests() -> int:
-    tests = [test_snapshot_tracks_tabs, test_snapshot_tracks_splits]
+    tests = [test_snapshot_tracks_tabs, test_snapshot_tracks_splits, test_snapshot_tracks_archived_tabs]
     failures = 0
     with cter() as client:
         for test in tests:

@@ -507,7 +507,7 @@ private struct NotificationsPopoverView: View {
     }
 
     private func tabTitle(for tabId: UUID) -> String? {
-        AppDelegate.shared?.tabManager?.tabs.first(where: { $0.id == tabId })?.title
+        AppDelegate.shared?.tabManager?.tab(id: tabId)?.title
     }
 
     private func open(_ notification: TerminalNotification) {

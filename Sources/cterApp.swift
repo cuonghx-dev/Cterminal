@@ -168,6 +168,12 @@ struct cterApp: App {
                     tabManager.closeCurrentTabWithConfirmation()
                 }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
+
+                Button("Archive Tab") {
+                    if let tab = tabManager.selectedTab {
+                        tabManager.archiveTab(tab)
+                    }
+                }
             }
 
             // Find

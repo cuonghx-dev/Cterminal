@@ -303,6 +303,33 @@ class cter:
         if not response.startswith("OK"):
             raise cterError(response)
 
+    def archive_tab(self, tab: Union[str, int, None] = None) -> None:
+        """Archive a tab by ID or index (the current tab when None)."""
+        arg = "" if tab is None else str(tab)
+        response = self._send_command(f"archive_tab {arg}".rstrip())
+        if not response.startswith("OK"):
+            raise cterError(response)
+
+    def unarchive_tab(self, tab_id: str) -> None:
+        """Restore and select an archived tab."""
+        response = self._send_command(f"unarchive_tab {tab_id}")
+        if not response.startswith("OK"):
+            raise cterError(response)
+
+    def list_archived_tabs(self) -> List[Tuple[int, str, str]]:
+        """List archived tabs as (index, id, title) tuples."""
+        response = self._send_command("list_archived_tabs")
+        if response == "No archived tabs":
+            return []
+        if response.startswith("ERROR"):
+            raise cterError(response)
+        tabs = []
+        for line in response.split("\n"):
+            parts = line.split(" ", 2)
+            if len(parts) >= 2:
+                tabs.append((int(parts[0].rstrip(":")), parts[1], parts[2] if len(parts) > 2 else ""))
+        return tabs
+
     def select_tab(self, tab: Union[str, int]) -> None:
         """Select a tab by ID or index"""
         response = self._send_command(f"select_tab {tab}")

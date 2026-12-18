@@ -219,7 +219,9 @@ struct ContentView: View {
     private var terminalContent: some View {
         ZStack {
             ZStack {
-                ForEach(tabManager.tabs) { tab in
+                // Archived tabs stay mounted (hidden) so their terminals keep running and
+                // unarchiving does not reattach the views.
+                ForEach(tabManager.tabs + tabManager.archivedTabs) { tab in
                     let isActive = tabManager.selectedTabId == tab.id
                     TerminalSplitTreeView(tab: tab, isTabActive: isActive)
                         .opacity(isActive ? 1 : 0)
@@ -493,6 +495,15 @@ struct VerticalTabsSidebar: View {
                     }
                     .padding(.vertical, 8)
 
+                    if !tabManager.archivedTabs.isEmpty {
+                        ArchivedTabsSection(
+                            selection: $selection,
+                            selectedTabIds: $selectedTabIds,
+                            lastSidebarSelectionIndex: $lastSidebarSelectionIndex
+                        )
+                        .padding(.bottom, 8)
+                    }
+
                     SidebarEmptyArea(
                         selection: $selection,
                         selectedTabIds: $selectedTabIds,
@@ -513,6 +524,179 @@ struct VerticalTabsSidebar: View {
         if index == count - 1 { return "⌘9" }
         if index < 8 { return "⌘\(index + 1)" }
         return nil
+    }
+}
+
+/// Collapsible list of archived tabs below the sidebar's tabs. Clicking a row unarchives
+/// the tab and selects it.
+private struct ArchivedTabsSection: View {
+    @EnvironmentObject var tabManager: TabManager
+    @EnvironmentObject var notificationStore: TerminalNotificationStore
+    @Binding var selection: SidebarSelection
+    @Binding var selectedTabIds: Set<UUID>
+    @Binding var lastSidebarSelectionIndex: Int?
+    @AppStorage("sidebarArchivedExpanded") private var isExpanded = false
+    @State private var isHoveringHeader = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            header
+            if isExpanded {
+                ForEach(tabManager.archivedTabs) { tab in
+                    ArchivedTabRow(tab: tab, onOpen: { open(tab) })
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        let unread = tabManager.archivedTabs.reduce(0) { $0 + notificationStore.unreadCount(forTabId: $1.id) }
+        return HStack(spacing: 6) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            Image(systemName: "archivebox")
+                .font(.system(size: 11))
+            Text("Archived")
+                .font(.system(size: 12, weight: .medium))
+            Text("\(tabManager.archivedTabs.count)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.tertiary)
+            Spacer()
+            if !isExpanded && unread > 0 {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.primary.opacity(isHoveringHeader ? 0.07 : 0))
+        )
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { isHoveringHeader = $0 }
+        .onTapGesture {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                isExpanded.toggle()
+            }
+        }
+        .contextMenu {
+            Button(role: .destructive) {
+                tabManager.closeArchivedTabs()
+            } label: {
+                Label("Close All Archived Tabs", systemImage: "xmark.bin")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Archived tabs, \(tabManager.archivedTabs.count)")
+        .accessibilityValue(isExpanded ? "expanded" : "collapsed")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("SidebarArchivedHeader")
+    }
+
+    private func open(_ tab: Tab) {
+        tabManager.unarchiveTab(tab.id)
+        selectedTabIds = [tab.id]
+        lastSidebarSelectionIndex = tabManager.tabs.firstIndex { $0.id == tab.id }
+        selection = .tabs
+    }
+}
+
+private struct ArchivedTabRow: View {
+    @EnvironmentObject var tabManager: TabManager
+    @EnvironmentObject var notificationStore: TerminalNotificationStore
+    @ObservedObject var tab: Tab
+    let onOpen: () -> Void
+    @ObservedObject private var agentStore = AgentStatusStore.shared
+    @State private var isHovering = false
+    @State private var isHoveringClose = false
+
+    var body: some View {
+        let unread = notificationStore.unreadCount(forTabId: tab.id)
+        let agent = agentStore.statuses(for: tab.allSurfaces).first
+        HStack(spacing: 6) {
+            if let agent {
+                Image(systemName: agent.status.activity.symbolName)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(agent.status.activity.color)
+                    .help("\(agent.status.agentName) · \(agent.status.activity.label)")
+            }
+            Text(tab.title)
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if unread > 0 && !isHovering {
+                Text(unread > 99 ? "99+" : "\(unread)")
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(Capsule().fill(Color.accentColor))
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            Image(systemName: "tray.and.arrow.up")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: 18, height: 18)
+                .opacity(isHovering ? 1 : 0)
+                .accessibilityHidden(true)
+            Button(action: { tabManager.closeTab(tab) }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(isHoveringClose ? .primary : .secondary)
+                    .frame(width: 18, height: 18)
+                    .background(
+                        Circle()
+                            .fill(Color.primary.opacity(0.1))
+                            .opacity(isHoveringClose ? 1 : 0)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringClose = $0 }
+            .help("Close Tab")
+            .accessibilityLabel("Close Tab")
+            .opacity(isHovering ? 1 : 0)
+            .allowsHitTesting(isHovering)
+        }
+        .padding(.leading, 25)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.primary.opacity(isHovering ? 0.07 : 0))
+        )
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if !hovering { isHoveringClose = false }
+        }
+        .onTapGesture { onOpen() }
+        .help("Open \(tab.title)")
+        .contextMenu {
+            Button { onOpen() } label: {
+                Label("Unarchive Tab", systemImage: "tray.and.arrow.up")
+            }
+            Divider()
+            Button { tabManager.closeTab(tab) } label: {
+                Label("Close Tab", systemImage: "xmark")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(unread > 0 ? "\(tab.title), archived, \(unread) unread" : "\(tab.title), archived")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onOpen() }
+        .accessibilityAction(named: "Close Tab") { tabManager.closeTab(tab) }
     }
 }
 
@@ -728,6 +912,7 @@ struct TabItemView: View {
     @State private var renameText = ""
     @FocusState private var renameFieldFocused: Bool
     @State private var isHoveringClose = false
+    @State private var isHoveringArchive = false
     /// A dragged pane tab is hovering this row and would move into this tab on drop.
     @State private var isSurfaceDropTarget = false
     @ObservedObject private var agentStore = AgentStatusStore.shared
@@ -800,6 +985,25 @@ struct TabItemView: View {
                 }
 
                 Spacer()
+
+                Button(action: { tabManager.archiveTab(tab) }) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(archiveButtonForeground)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            Circle()
+                                .fill(closeButtonHoverFill)
+                                .opacity(isHoveringArchive ? 1 : 0)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isHoveringArchive = $0 }
+                .help("Archive Tab")
+                .accessibilityLabel("Archive Tab")
+                .opacity(showArchiveButton ? 1 : 0)
+                .allowsHitTesting(showArchiveButton)
 
                 Button(action: { tabManager.closeTab(tab) }) {
                     Image(systemName: "xmark")
@@ -946,7 +1150,10 @@ struct TabItemView: View {
         }
         .onHover { hovering in
             isHovering = hovering
-            if !hovering { isHoveringClose = false }
+            if !hovering {
+                isHoveringClose = false
+                isHoveringArchive = false
+            }
             // SwiftUI has no drag-cancelled callback; clear stale drag state once the
             // mouse is back over the sidebar with no button held.
             if draggingTabId != nil, NSEvent.pressedMouseButtons == 0 {
@@ -972,6 +1179,7 @@ struct TabItemView: View {
         .accessibilityLabel(accessibilityTitle)
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { updateSelection() }
+        .accessibilityAction(named: "Archive Tab") { tabManager.archiveTab(tab) }
         .accessibilityAction(named: "Close Tab") { tabManager.closeTab(tab) }
         .contextMenu {
             let targetIds = contextTargetIds()
@@ -999,6 +1207,16 @@ struct TabItemView: View {
             }
 
             Divider()
+
+            Button {
+                for id in targetIds {
+                    tabManager.archiveTab(id: id)
+                }
+                syncSelectionAfterMutation()
+            } label: {
+                Label(targetIds.count > 1 ? "Archive Tabs" : "Archive Tab", systemImage: "archivebox")
+            }
+            .disabled(targetIds.isEmpty)
 
             Button("Close Tabs") {
                 closeTabs(targetIds, allowPinned: true)
@@ -1057,6 +1275,15 @@ struct TabItemView: View {
 
     private var showCloseButton: Bool {
         isHovering && tabManager.tabs.count > 1 && shortcutHint == nil
+    }
+
+    private var showArchiveButton: Bool {
+        isHovering && shortcutHint == nil && !isRenaming
+    }
+
+    private var archiveButtonForeground: Color {
+        if isActive { return .white.opacity(isHoveringArchive ? 1 : 0.75) }
+        return isHoveringArchive ? .primary : .secondary
     }
 
     private var closeButtonForeground: Color {

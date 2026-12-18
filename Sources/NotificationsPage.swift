@@ -91,7 +91,7 @@ struct NotificationsPage: View {
     }
 
     private func tabTitle(for tabId: UUID) -> String? {
-        tabManager.tabs.first(where: { $0.id == tabId })?.title
+        tabManager.tab(id: tabId)?.title
     }
 
     private func markReadIfFocused(_ notification: TerminalNotification) {
